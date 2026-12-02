@@ -17,6 +17,7 @@ build/
 astro.config.mjs.tsbuildinfo
 
 # Local environment files
+.dev.vars*
 .env
 .env.*.local
 .env.local

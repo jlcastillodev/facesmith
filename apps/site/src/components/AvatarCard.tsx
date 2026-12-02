@@ -74,7 +74,7 @@ export const AvatarCard: FC<AvatarCardProps> = ({
         </p>
       )}
     </div>
-    <p className="sr-only" role="status" aria-live="polite">
+    <p className="text-sm text-slate-700 dark:text-slate-300" role="status" aria-live="polite">
       {statusMessage}
     </p>
   </section>

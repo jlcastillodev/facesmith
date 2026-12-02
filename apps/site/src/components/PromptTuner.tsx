@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { CATEGORIES, type PromptCategory } from '@/lib/prompts/categories';
 import { buildGenerationPlan, generateAvatars } from '@/lib/generate';
 import { downloadDataUrl } from '@/lib/download';
@@ -6,6 +6,9 @@ import { CategoryPicker } from './CategoryPicker';
 import { AvatarCard } from './AvatarCard';
 import { GeneratedGrid } from './GeneratedGrid';
 import { DownloadAll } from './DownloadAll';
+import { config } from '@/lib/config';
+
+declare global { interface Window { turnstile?: { render: (element: HTMLElement, options: Record<string, unknown>) => string; reset: (id: string) => void; remove: (id: string) => void } } }
 
 export interface PromptTunerProps {
   categories?: PromptCategory[];
@@ -29,6 +32,23 @@ export const PromptTuner: FC<PromptTunerProps> = ({
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [phase, setPhase] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
+  const [token, setToken] = useState('');
+  const widget = useRef<HTMLDivElement>(null);
+  const widgetId = useRef<string>();
+  useEffect(() => {
+    const sitekey = config.siteKey;
+    if (!sitekey || !widget.current) return;
+    let active = true;
+    const render = () => {
+      if (active && widget.current && window.turnstile && !widgetId.current) widgetId.current = window.turnstile.render(widget.current, {
+        sitekey, callback: (value: string) => setToken(value), 'expired-callback': () => setToken(''), 'error-callback': () => setToken(''),
+      });
+    };
+    let script = document.querySelector<HTMLScriptElement>('script[data-turnstile]');
+    if (!script) { script = document.createElement('script'); script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; script.async = true; script.dataset.turnstile = 'true'; document.head.appendChild(script); }
+    script.addEventListener('load', render); render();
+    return () => { active = false; script?.removeEventListener('load', render); if (widgetId.current) window.turnstile?.remove(widgetId.current); widgetId.current = undefined; };
+  }, []);
 
   const isGenerating = phase === 'generating';
 
@@ -39,14 +59,13 @@ export const PromptTuner: FC<PromptTunerProps> = ({
     }
 
     setPreviewImage(plan.placeholderImage);
-    setStatusMessage('');
   }, [generatedImages.length, phase, plan.placeholderImage]);
 
   const handleGenerate = useCallback(async () => {
     setPhase('generating');
     setStatusMessage('Generating…');
     try {
-      const result = await generateAvatars(plan, { count: 6, size: 512 });
+      const result = await generateAvatars(plan, { token });
 
       if (result.usedProxy && result.images.length > 0) {
         setGeneratedImages(result.images);
@@ -58,7 +77,7 @@ export const PromptTuner: FC<PromptTunerProps> = ({
           const event = new CustomEvent('facesmith:avatars-generated', {
             detail: {
               avatars: result.images.map((dataUrl, i) => ({
-                filename: `facesmith-${i + 1}.png`,
+                filename: `facesmith-${i + 1}.jpg`,
                 dataUrl,
               })),
               usedProxy: result.usedProxy,
@@ -73,14 +92,15 @@ export const PromptTuner: FC<PromptTunerProps> = ({
       setGeneratedImages([]);
       setPreviewImage(plan.placeholderImage);
       setPhase('error');
-      setStatusMessage('Generation failed. Showing placeholders.');
+      setStatusMessage('Generation is unavailable.');
     } catch (error) {
-      setGeneratedImages([]);
-      setPreviewImage(plan.placeholderImage);
       setPhase('error');
-      setStatusMessage('Generation failed. Showing placeholders.');
+      setStatusMessage(error instanceof Error ? error.message : 'Generation is unavailable.');
+    } finally {
+      setToken('');
+      if (widgetId.current) window.turnstile?.reset(widgetId.current);
     }
-  }, [plan]);
+  }, [plan, token]);
 
   const handleDownloadOne = useCallback(
     (index: number) => {
@@ -89,7 +109,7 @@ export const PromptTuner: FC<PromptTunerProps> = ({
         return;
       }
 
-      downloadDataUrl(image, `facesmith-${index + 1}.png`);
+      downloadDataUrl(image, `facesmith-${index + 1}.jpg`);
     },
     [generatedImages],
   );
@@ -139,17 +159,19 @@ export const PromptTuner: FC<PromptTunerProps> = ({
               className="min-h-[120px] rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-primary focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
             />
           </label>
+          <div ref={widget} />
+          {!config.siteKey && <p>Generation is not configured.</p>}
           <button
             type="button"
             onClick={handleGenerate}
-            disabled={isGenerating}
+            disabled={isGenerating || !token}
             aria-label="Generate a new batch of avatars"
             className="w-full rounded-md bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 hover:bg-blue-700 dark:focus-visible:ring-offset-slate-900"
           >
             {isGenerating ? 'Generating...' : 'Generate Avatars'}
           </button>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Prompts are sanitized for IP safety. Any blocked references will be removed automatically before reaching an AI model.
+            Please avoid copyrighted characters, trademarks, and likenesses without permission. Automated checks cannot guarantee rights clearance.
           </p>
         </section>
 
@@ -174,7 +196,7 @@ export const PromptTuner: FC<PromptTunerProps> = ({
                 <div className="flex justify-center gap-3">
                   <DownloadAll
                     items={generatedImages.map((img, index) => ({
-                      filename: `facesmith-${index + 1}.png`,
+                      filename: `facesmith-${index + 1}.jpg`,
                       dataUrl: img
                     }))}
                   />

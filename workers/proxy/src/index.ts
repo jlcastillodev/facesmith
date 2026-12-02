@@ -1,257 +1,101 @@
 interface Env {
-  AI: any;
-  AI_API_TOKEN?: string;
-  AI_ACCOUNT_ID?: string;
-  AI_PROVIDER?: string;
+  AI: { run(model: string, input: { prompt: string }): Promise<{ image?: string }> };
+  TURNSTILE_SECRET: string;
+  ALLOWED_ORIGINS: string;
+  QUOTA: DurableObjectNamespace;
 }
+import { detectBlocklistedTerms } from '../../../packages/core/src/safety/index';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+const MODEL = '@cf/black-forest-labs/flux-1-schnell';
+const json = (body: object, status = 200, headers: HeadersInit = {}) =>
+  Response.json(body, { status, headers });
+
+// A single object serializes reservations across all Worker locations.
+export class Quota {
+  constructor(private state: DurableObjectState) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const { visitor } = await request.json() as { visitor: string };
+    const day = new Date().toISOString().slice(0, 10);
+    const allowed = await this.state.storage.transaction(async (storage) => {
+      const lastDay = await storage.get<string>('day');
+      if (lastDay !== day) {
+        const previous = await storage.list();
+        if (previous.size) await storage.delete([...previous.keys()]);
+        await storage.put('day', day);
+      }
+      const globalKey = `global:${day}`;
+      const visitorKey = `visitor:${day}:${visitor}`;
+      const globalCount = await storage.get<number>(globalKey) ?? 0;
+      const visitorCount = await storage.get<number>(visitorKey) ?? 0;
+      if (globalCount >= 100) return 'global';
+      if (visitorCount >= 5) return 'visitor';
+      await storage.put(globalKey, globalCount + 1);
+      await storage.put(visitorKey, visitorCount + 1);
+      return 'allowed';
+    });
+    return json({ result: allowed });
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    // Handle CORS preflight
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: corsHeaders });
-    }
-
-    const url = new URL(request.url);
-    
-    // Debug endpoint to test AI service directly
-    if (url.pathname === '/debug-ai') {
-      try {
-        console.log('🔧 Debug: Testing AI service directly');
-        
-        const testResponse = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
-          prompt: 'simple test image',
-        });
-        
-        console.log('🔍 Debug: AI Response details:', {
-          type: typeof testResponse,
-          isArrayBuffer: testResponse instanceof ArrayBuffer,
-          isUint8Array: testResponse instanceof Uint8Array,
-          length: testResponse?.length || 'unknown',
-          constructor: testResponse?.constructor?.name || 'unknown',
-          firstBytes: testResponse instanceof Uint8Array ? Array.from(testResponse.slice(0, 20)) : 'N/A'
-        });
-        
-        return new Response(JSON.stringify({
-          success: true,
-          debug: {
-            type: typeof testResponse,
-            isArrayBuffer: testResponse instanceof ArrayBuffer,
-            isUint8Array: testResponse instanceof Uint8Array,
-            length: testResponse?.length || 'unknown',
-            constructor: testResponse?.constructor?.name || 'unknown',
-            firstBytes: testResponse instanceof Uint8Array ? Array.from(testResponse.slice(0, 20)) : 'N/A',
-            hasData: !!testResponse,
-            // Show the actual structure if it's an object
-            objectKeys: typeof testResponse === 'object' ? Object.keys(testResponse || {}) : 'N/A',
-            objectStructure: typeof testResponse === 'object' ? JSON.stringify(testResponse, null, 2).substring(0, 1000) : 'N/A'
-          }
-        }), {
-          status: 200,
-          headers: corsHeaders
-        });
-      } catch (error) {
-        console.error('💥 Debug: AI test failed:', error);
-        return new Response(JSON.stringify({
-          error: 'AI test failed',
-          details: error instanceof Error ? error.message : String(error)
-        }), {
-          status: 500,
-          headers: corsHeaders
-        });
+    const origin = request.headers.get('Origin') || '';
+    const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!origin || !allowed.includes(origin)) return json({ error: 'Forbidden' }, 403);
+    const cors = { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' };
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } });
+    if (new URL(request.url).pathname !== '/generate' || request.method !== 'POST') return json({ error: 'Not found' }, 404, cors);
+    if (!env.TURNSTILE_SECRET || !env.QUOTA || !env.AI) return json({ error: 'Service unavailable' }, 503, cors);
+    if (Number(request.headers.get('Content-Length') || 0) > 8192) return json({ error: 'Request too large' }, 413, cors);
+    try {
+      if (!request.body) return json({ error: 'Invalid request' }, 400, cors);
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > 8192) { await reader.cancel(); return json({ error: 'Request too large' }, 413, cors); }
+        chunks.push(value);
       }
-    }
-    
-    // Health check endpoint
-    if (url.pathname === '/' || url.pathname === '/health') {
-      return new Response(
-        JSON.stringify({ 
-          status: 'healthy',
-          worker: 'facesmith-proxy',
-          hasAI: !!env.AI,
-          timestamp: new Date().toISOString()
-        }), 
-        { 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        }
-      );
-    }
-    
-    if (url.pathname === '/generate' && request.method === 'POST') {
+      const bytes = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+      const text = new TextDecoder().decode(bytes);
+      const body = JSON.parse(text) as { prompt?: unknown; token?: unknown };
+      if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 1000 || typeof body.token !== 'string' || body.token.length > 2048) return json({ error: 'Invalid request' }, 400, cors);
+      if (detectBlocklistedTerms(body.prompt).length) return json({ error: 'Prompt contains a restricted reference' }, 400, cors);
+      const ip = request.headers.get('CF-Connecting-IP');
+      if (!ip) return json({ error: 'Service unavailable' }, 503, cors);
+      const verification = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: env.TURNSTILE_SECRET, response: body.token, remoteip: ip }),
+      });
+      const result = await verification.json() as { success?: boolean; hostname?: string };
+      if (!verification.ok || !result.success || result.hostname !== new URL(origin).hostname) return json({ error: 'Verification failed' }, 403, cors);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.TURNSTILE_SECRET}:${new Date().toISOString().slice(0, 10)}:${ip}`));
+      const visitor = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const quota = env.QUOTA.get(env.QUOTA.idFromName('global'));
+      const reservation = await quota.fetch('https://quota/reserve', { method: 'POST', body: JSON.stringify({ visitor }) });
+      if (!reservation.ok) throw new Error('Quota unavailable');
+      const quotaResult = (await reservation.json() as { result: string }).result;
+      if (quotaResult === 'global' || quotaResult === 'visitor') return json({ error: quotaResult === 'global' ? 'global_quota' : 'visitor_quota' }, 429, cors);
+      if (quotaResult !== 'allowed') throw new Error('Quota unavailable');
+      let image: { image?: string };
       try {
-        console.log('🚀 Worker: Generate request received');
-        
-        // Check if AI binding is available
-        if (!env.AI) {
-          console.error('❌ Worker: AI binding not available');
-          return new Response(
-            JSON.stringify({ 
-              error: 'AI binding not available',
-              details: 'Cloudflare AI binding is not configured'
-            }), 
-            { 
-              status: 500, 
-              headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-            }
-          );
-        }
-
-        const body = await request.json();
-        const { prompt, n = 1, size = 512 } = body;
-        
-        if (!prompt || typeof prompt !== 'string') {
-          return new Response(
-            JSON.stringify({ error: 'Invalid prompt' }), 
-            { 
-              status: 400, 
-              headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-            }
-          );
-        }
-
-        // Validate size parameter
-        const validSizes = [256, 512, 1024];
-        const imageSize = validSizes.includes(size) ? size : 512;
-
-        console.log('📝 Worker: Generating images for prompt:', prompt);
-        console.log('🔢 Worker: Requested count:', n);
-        console.log('📐 Worker: Image size:', imageSize);
-
-        // Try different models based on availability
-        const models = [
-          '@cf/black-forest-labs/flux-1-schnell',
-          '@cf/stabilityai/stable-diffusion-xl-base-1.0',
-          '@cf/lykon/dreamshaper-8-lcm'
-        ];
-        
-        let modelToUse = models[0]; // Default to Flux
-        console.log('🤖 Worker: Trying model:', modelToUse);
-
-        // Generate images using Cloudflare AI
-        const images = [];
-        const maxImages = Math.min(n, 20); // Increased limit to 20 images
-        
-        for (let i = 0; i < maxImages; i++) {
-          try {
-            console.log(`🎨 Worker: Generating image ${i + 1}/${maxImages}`);
-            
-            const response = await env.AI.run(modelToUse, {
-              prompt: prompt,
-              width: imageSize,
-              height: imageSize,
-            });
-
-            console.log(`🔍 Worker: Response for image ${i + 1}:`, {
-              type: typeof response,
-              isArrayBuffer: response instanceof ArrayBuffer,
-              isUint8Array: response instanceof Uint8Array,
-              length: response?.length || 'unknown',
-              constructor: response?.constructor?.name || 'unknown',
-              // Log first few bytes to understand format
-              firstBytes: response instanceof Uint8Array ? Array.from(response.slice(0, 10)) : 'N/A'
-            });
-
-            // Handle Cloudflare AI response - it returns an object with base64 image data
-            let base64Data = null;
-            
-            if (response && typeof response === 'object' && response.image) {
-              // Cloudflare AI returns { image: "base64-encoded-image-data" }
-              console.log(`✅ Worker: Found base64 image in response.image (${response.image.length} chars)`);
-              base64Data = response.image;
-            } else if (response instanceof Uint8Array) {
-              // Direct Uint8Array response (fallback)
-              console.log(`🔧 Worker: Processing Uint8Array of length ${response.length}`);
-              
-              // Check if it looks like a valid image (PNG starts with 0x89, 0x50, 0x4E, 0x47)
-              const isPNG = response[0] === 0x89 && response[1] === 0x50 && response[2] === 0x4E && response[3] === 0x47;
-              const isJPEG = response[0] === 0xFF && response[1] === 0xD8;
-              console.log(`🔍 Worker: Image format check - PNG: ${isPNG}, JPEG: ${isJPEG}`);
-              
-              base64Data = btoa(String.fromCharCode.apply(null, Array.from(response)));
-              console.log(`✅ Worker: Converted Uint8Array to base64 (${base64Data.length} chars)`);
-            } else if (response instanceof ArrayBuffer) {
-              // Convert ArrayBuffer to base64
-              const uint8Array = new Uint8Array(response);
-              console.log(`🔧 Worker: Processing ArrayBuffer of length ${response.byteLength}`);
-              base64Data = btoa(String.fromCharCode.apply(null, Array.from(uint8Array)));
-              console.log(`✅ Worker: Converted ArrayBuffer to base64 (${base64Data.length} chars)`);
-            } else {
-              console.error('❌ Worker: Unexpected response type:', typeof response);
-              console.log('Raw response keys:', response ? Object.keys(response) : 'null');
-            }
-
-            if (base64Data && base64Data.length > 100) {
-              // Cloudflare AI returns JPEG images, so use the appropriate MIME type
-              const dataUrl = base64Data.startsWith('data:') ? base64Data : `data:image/jpeg;base64,${base64Data}`;
-              images.push(dataUrl);
-              console.log(`🎉 Worker: Image ${i + 1} successfully created as data URL (${dataUrl.length} chars)`);
-            } else {
-              console.error(`❌ Worker: No valid image data found for image ${i + 1}`);
-              console.error('Response details:', {
-                type: typeof response,
-                hasData: !!base64Data,
-                dataLength: base64Data?.length || 0,
-                responseKeys: response ? Object.keys(response) : 'null'
-              });
-            }
-          } catch (imageError) {
-            console.error(`💥 Worker: Error generating image ${i + 1}:`, imageError);
-          }
-        }
-
-        if (images.length === 0) {
-          console.error('❌ Worker: No images generated');
-          return new Response(
-            JSON.stringify({ 
-              error: 'No images generated',
-              details: 'AI service did not return valid images'
-            }), 
-            { 
-              status: 500, 
-              headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-            }
-          );
-        }
-
-        console.log(`🎉 Worker: Successfully generated ${images.length} images`);
-        
-        return new Response(
-          JSON.stringify({ 
-            images,
-            count: images.length,
-            model: modelToUse,
-            size: imageSize,
-            success: true
-          }), 
-          { 
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-          }
-        );
-
+        image = await env.AI.run(MODEL, { prompt: body.prompt.trim() });
       } catch (error) {
-        console.error('💥 Worker: Generation error:', error);
-        return new Response(
-          JSON.stringify({ 
-            error: 'Internal server error',
-            details: error instanceof Error ? error.message : 'Unknown error'
-          }), 
-          { 
-            status: 500, 
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-          }
-        );
+        const code = (error as { code?: unknown })?.code;
+        if (String(code) === '3036' || (error instanceof Error && /\b3036\b/.test(error.message))) return json({ error: 'global_quota' }, 429, cors);
+        throw error;
       }
+      if (typeof image.image !== 'string') throw new Error('Invalid image');
+      const imageBytes = Uint8Array.from(atob(image.image), c => c.charCodeAt(0));
+      return new Response(imageBytes, { headers: { ...cors, 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+    } catch {
+      return json({ error: 'Generation unavailable' }, 503, cors);
     }
-
-    return new Response('Not Found', { 
-      status: 404, 
-      headers: corsHeaders 
-    });
   },
 };

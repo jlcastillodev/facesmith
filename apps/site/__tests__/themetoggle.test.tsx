@@ -19,7 +19,7 @@ const createMatchMedia = (matches: boolean): MediaQueryList => ({
 
 describe('ThemeToggle', () => {
   beforeEach(() => {
-    window.matchMedia = jest.fn().mockImplementation((query: string) => createMatchMedia(query.includes('dark')));
+    window.matchMedia = jest.fn().mockImplementation(() => createMatchMedia(false));
     localStorage.clear();
     document.documentElement.dataset.theme = 'light';
     document.body.dataset.theme = 'light';

@@ -9,3 +9,14 @@ account_id = "2f27601fbd11a88f8cf984da107b332a"
 # AI binding for Cloudflare AI
 [ai]
 binding = "AI"
+
+[vars]
+ALLOWED_ORIGINS = "https://jlcastillodev.github.io,http://localhost:4321"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "Quota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Quota"]

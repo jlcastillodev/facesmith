@@ -47,6 +47,22 @@ test('a partially available quota yields images before reporting exhaustion', as
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test('reports temporary model capacity without logging prompt or provider message', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const logs = [];
+  globalThis.fetch = async () => Response.json({ success: true, hostname: 'site.example' });
+  console.error = (...args) => logs.push(args.join(' '));
+  try {
+    const env = { TURNSTILE_SECRET: 'private-secret', ALLOWED_ORIGINS: 'https://site.example', QUOTA: { idFromName: () => 'id', get: () => ({ fetch: async () => Response.json({ result: 'allowed' }) }) }, AI: { run: async () => { throw new Error('3040 provider diagnostic private prompt'); } } };
+    const request = new Request('https://worker.example/generate', { method: 'POST', headers: { Origin: 'https://site.example', 'CF-Connecting-IP': '192.0.2.3' }, body: JSON.stringify({ prompt: 'private prompt', token: 'test', count: 5 }) });
+    const response = await worker.fetch(request, env);
+    assert.equal(JSON.parse((await response.text()).trim()).error, 'model_busy');
+    assert.equal(JSON.parse(logs[0]).code, '3040');
+    assert.equal(logs.join(' ').includes('private'), false);
+  } finally { globalThis.fetch = originalFetch; console.error = originalError; }
+});
+
 test('worker streams a pack and enforces quota', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ success: true, hostname: 'site.example' });

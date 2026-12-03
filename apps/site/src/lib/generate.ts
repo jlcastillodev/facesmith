@@ -46,7 +46,7 @@ export const generateAvatars = async (plan: GenerationPlan, options: AvatarGener
         images.push(image);
         options.onImage?.(image);
       } else if (event.type === 'error') {
-        throw new Error(event.error === 'visitor_quota' ? 'Daily visitor limit reached. Your generated avatars are saved.' : event.error === 'global_quota' ? 'Shared daily quota exhausted. Your generated avatars are saved.' : 'Generation stopped. Your generated avatars are saved.');
+        throw new Error(event.error === 'visitor_quota' ? 'Daily visitor limit reached. Your generated avatars are saved.' : event.error === 'global_quota' ? 'Shared daily quota exhausted. Your generated avatars are saved.' : event.error === 'model_busy' ? 'The image model is temporarily busy. Your generated avatars are saved; try again later.' : 'Generation stopped. Your generated avatars are saved.');
       } else if (event.type === 'done') completed = true;
       else throw new Error('Invalid generation response.');
     }

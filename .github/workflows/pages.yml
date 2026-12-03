@@ -34,6 +34,7 @@ jobs:
         run: pnpm --filter @facesmith/site build
         env:
           PUBLIC_FACESMITH_API_URL: ${{ vars.PUBLIC_FACESMITH_API_URL }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
           CLOUDFLARE_AI_MODEL: ${{ vars.CLOUDFLARE_AI_MODEL }}
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

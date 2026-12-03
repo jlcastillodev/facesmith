@@ -5,6 +5,7 @@ const config: import('jest').Config = {
   extensionsToTreatAsEsm: ['.ts', '.tsx'],
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx'],
   moduleNameMapper: {
+    '^@/lib/config$': '<rootDir>/test-config.ts',
     '^@/(.*)$': '<rootDir>/src/$1',
     '^@facesmith/core$': '<rootDir>/../../packages/core/src/index.ts',
     '^@core/(.*)$': '<rootDir>/../../packages/core/src/$1',

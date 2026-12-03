@@ -1,0 +1,8 @@
+# Local development only: do not deploy this configuration.
+name = "facesmith-local-only"
+main = "src/local.ts"
+account_id = "2f27601fbd11a88f8cf984da107b332a"
+compatibility_date = "2024-10-01"
+workers_dev = false
+[ai]
+binding = "AI"

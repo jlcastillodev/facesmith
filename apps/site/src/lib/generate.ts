@@ -1,9 +1,10 @@
 import { cleanPrompt } from './safety/ip-safety';
 import { getCategoryById, type PromptCategory } from './prompts/categories';
 import { config } from '@/lib/config';
+import { resizeAvatar } from '@/lib/resize-avatar';
 
 export interface GenerationPlan { safePrompt: string; flaggedTerms: string[]; category: PromptCategory; placeholderImage: string }
-export interface AvatarGenerationOptions { token: string }
+export interface AvatarGenerationOptions { token: string; count: number; onImage?: (image: string) => void }
 export interface AvatarGenerationResult { images: string[]; usedProxy: boolean }
 
 // Kept for compatibility with the legacy response parser tests.
@@ -17,7 +18,7 @@ export const generateAvatars = async (plan: GenerationPlan, options: AvatarGener
   if (!apiUrl) throw new Error('Generation is not configured.');
   const response = await fetch(`${apiUrl}/generate`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit',
-    body: JSON.stringify({ prompt: plan.safePrompt, token: options.token }),
+    body: JSON.stringify({ prompt: plan.safePrompt, token: options.token, count: options.count }),
   });
   if (!response.ok) {
     if (response.status === 429) {
@@ -26,15 +27,33 @@ export const generateAvatars = async (plan: GenerationPlan, options: AvatarGener
     }
     throw new Error('Generation is temporarily unavailable.');
   }
-  if (!response.headers.get('Content-Type')?.startsWith('image/jpeg')) throw new Error('Invalid image response.');
-  const blob = await response.blob();
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read the image.'));
-    reader.readAsDataURL(blob);
-  });
-  return { images: [dataUrl], usedProxy: true };
+  if (!response.headers.get('Content-Type')?.startsWith('application/x-ndjson') || !response.body) throw new Error('Invalid image response.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const images: string[] = [];
+  let pending = '';
+  let completed = false;
+  while (true) {
+    const chunk = await reader.read();
+    pending += decoder.decode(chunk.value, { stream: !chunk.done });
+    const lines = pending.split('\n');
+    pending = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line) continue;
+      const event = JSON.parse(line) as { type?: string; image?: string; error?: string };
+      if (event.type === 'image' && typeof event.image === 'string' && /^[A-Za-z0-9+/=]+$/.test(event.image)) {
+        const image = await resizeAvatar(`data:image/jpeg;base64,${event.image}`);
+        images.push(image);
+        options.onImage?.(image);
+      } else if (event.type === 'error') {
+        throw new Error(event.error === 'visitor_quota' ? 'Daily visitor limit reached. Your generated avatars are saved.' : event.error === 'global_quota' ? 'Shared daily quota exhausted. Your generated avatars are saved.' : 'Generation stopped. Your generated avatars are saved.');
+      } else if (event.type === 'done') completed = true;
+      else throw new Error('Invalid generation response.');
+    }
+    if (chunk.done) break;
+  }
+  if (!completed || pending.trim()) throw new Error('Generation interrupted. Your generated avatars are saved.');
+  return { images, usedProxy: true };
 };
 
 export const buildGenerationPlan = (rawPrompt: string, categoryId: string): GenerationPlan => {

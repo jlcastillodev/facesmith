@@ -11,7 +11,7 @@ account_id = "2f27601fbd11a88f8cf984da107b332a"
 binding = "AI"
 
 [vars]
-ALLOWED_ORIGINS = "https://jlcastillodev.github.io,http://localhost:4321"
+ALLOWED_ORIGINS = "https://jlcastillodev.github.io"
 
 [[durable_objects.bindings]]
 name = "QUOTA"

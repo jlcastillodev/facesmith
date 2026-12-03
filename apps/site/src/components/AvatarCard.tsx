@@ -50,19 +50,6 @@ export const AvatarCard: FC<AvatarCardProps> = ({
         className="mx-auto aspect-square rounded-lg border border-slate-100 object-cover shadow-inner dark:border-slate-800"
         loading="lazy"
       />
-      {loading ? (
-        <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-slate-900/60" aria-hidden="true">
-          <svg
-            className="h-10 w-10 animate-spin text-white"
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-          >
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-          </svg>
-        </div>
-      ) : null}
     </div>
     <div className="space-y-2">
       <p className="text-sm text-slate-700 dark:text-slate-300">

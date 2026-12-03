@@ -3,11 +3,12 @@ import { type FC } from 'react';
 export interface GeneratedGridProps {
   images: string[];
   onDownload: (index: number) => void;
+  onRemove?: (index: number) => void;
   onImageClick?: (index: number) => void;
   showDownloads?: boolean;
 }
 
-export const GeneratedGrid: FC<GeneratedGridProps> = ({ images, onDownload, onImageClick, showDownloads = true }) => {
+export const GeneratedGrid: FC<GeneratedGridProps> = ({ images, onDownload, onRemove, onImageClick, showDownloads = true }) => {
   if (images.length === 0) {
     return null;
   }
@@ -23,7 +24,7 @@ export const GeneratedGrid: FC<GeneratedGridProps> = ({ images, onDownload, onIm
           const displayIndex = index + 1;
           return (
             <li
-              key={image ?? `avatar-${displayIndex}`}
+              key={`${index}-${image}`}
               tabIndex={0}
               role="group"
               aria-label={`Generated avatar #${displayIndex}`}
@@ -64,6 +65,16 @@ export const GeneratedGrid: FC<GeneratedGridProps> = ({ images, onDownload, onIm
                   </svg>
                 </button>
               ) : null}
+              {showDownloads && onRemove && (
+                <button
+                  type="button"
+                  aria-label={`Remove avatar #${displayIndex}`}
+                  onClick={() => onRemove(index)}
+                  className="absolute bottom-2 right-2 rounded-md bg-slate-900/90 px-2 py-1 text-xs font-medium text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  Remove
+                </button>
+              )}
             </li>
           );
         })}

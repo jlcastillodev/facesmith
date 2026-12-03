@@ -8,6 +8,8 @@ import { GeneratedGrid } from './GeneratedGrid';
 import { DownloadAll } from './DownloadAll';
 import { config } from '@/lib/config';
 
+const COLLECTION_KEY = 'facesmith.avatar-collection.v1';
+
 declare global { interface Window { turnstile?: { render: (element: HTMLElement, options: Record<string, unknown>) => string; reset: (id: string) => void; remove: (id: string) => void } } }
 
 export interface PromptTunerProps {
@@ -32,9 +34,31 @@ export const PromptTuner: FC<PromptTunerProps> = ({
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [phase, setPhase] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
+  const [storageWarning, setStorageWarning] = useState('');
   const [token, setToken] = useState('');
+  const packSize = 5;
   const widget = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string>();
+  const storageReadable = useRef(true);
+  const restoredCollection = useRef(false);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(COLLECTION_KEY);
+      if (!saved) return;
+      const parsed: unknown = JSON.parse(saved);
+      if (!Array.isArray(parsed) || !parsed.every((image) => typeof image === 'string' && /^data:image\/jpeg;base64,/.test(image))) throw new Error('Invalid collection');
+      if (parsed.length) {
+        restoredCollection.current = true;
+        setGeneratedImages(parsed);
+        setPreviewImage(parsed[parsed.length - 1]);
+        setPhase('ready');
+        setStatusMessage(`${parsed.length} avatar${parsed.length === 1 ? '' : 's'} restored from this browser.`);
+      }
+    } catch {
+      storageReadable.current = false;
+      setStorageWarning('Your saved collection could not be loaded. Download any new images before closing this page.');
+    }
+  }, []);
   useEffect(() => {
     const sitekey = config.siteKey;
     if (!sitekey || !widget.current) return;
@@ -54,7 +78,7 @@ export const PromptTuner: FC<PromptTunerProps> = ({
 
   // keep placeholder in sync when no successful batch exists
   useEffect(() => {
-    if (phase === 'ready' || generatedImages.length > 0) {
+    if (restoredCollection.current || phase === 'ready' || generatedImages.length > 0) {
       return;
     }
 
@@ -65,32 +89,32 @@ export const PromptTuner: FC<PromptTunerProps> = ({
     setPhase('generating');
     setStatusMessage('Generating…');
     try {
-      const result = await generateAvatars(plan, { token });
+      let collection = [...generatedImages];
+      let received = 0;
+      const addImage = (image: string) => {
+        received += 1;
+        collection = [...collection, image];
+        setGeneratedImages(collection);
+        setPreviewImage(image);
+        setStatusMessage(`Generated ${received} of ${packSize} avatars.`);
+        try {
+          if (!storageReadable.current) throw new Error('Saved collection unavailable');
+          window.localStorage.setItem(COLLECTION_KEY, JSON.stringify(collection));
+          setStorageWarning('');
+        } catch {
+          setStorageWarning('Your latest images could not be saved in this browser. Download your collection before closing or reloading this page.');
+        }
+      };
+      const result = await generateAvatars(plan, { token, count: packSize, onImage: addImage });
 
       if (result.usedProxy && result.images.length > 0) {
-        setGeneratedImages(result.images);
-        setPreviewImage(result.images[0]);
+        if (!received) result.images.forEach(addImage);
         setPhase('ready');
-        setStatusMessage(`${result.images.length} images generated.`);
-
-        if (typeof window !== 'undefined') {
-          const event = new CustomEvent('facesmith:avatars-generated', {
-            detail: {
-              avatars: result.images.map((dataUrl, i) => ({
-                filename: `facesmith-${i + 1}.jpg`,
-                dataUrl,
-              })),
-              usedProxy: result.usedProxy,
-            },
-          });
-          window.dispatchEvent(event);
-        }
+        setStatusMessage(`${collection.length} avatar${collection.length === 1 ? '' : 's'} in your collection.`);
 
         return;
       }
 
-      setGeneratedImages([]);
-      setPreviewImage(plan.placeholderImage);
       setPhase('error');
       setStatusMessage('Generation is unavailable.');
     } catch (error) {
@@ -100,7 +124,7 @@ export const PromptTuner: FC<PromptTunerProps> = ({
       setToken('');
       if (widgetId.current) window.turnstile?.reset(widgetId.current);
     }
-  }, [plan, token]);
+  }, [generatedImages, packSize, plan, token]);
 
   const handleDownloadOne = useCallback(
     (index: number) => {
@@ -124,26 +148,25 @@ export const PromptTuner: FC<PromptTunerProps> = ({
     [generatedImages],
   );
 
+  const handleRemove = useCallback((index: number) => {
+    if (!generatedImages[index] || !window.confirm('Remove this avatar from your collection? This cannot be undone.')) return;
+    const remaining = generatedImages.filter((_, position) => position !== index);
+    try {
+      if (!storageReadable.current) throw new Error('Saved collection unavailable');
+      window.localStorage.setItem(COLLECTION_KEY, JSON.stringify(remaining));
+    } catch {
+      setStorageWarning('The avatar could not be removed from browser storage. Your collection has not changed.');
+      return;
+    }
+    setGeneratedImages(remaining);
+    setStorageWarning('');
+    if (previewImage === generatedImages[index]) setPreviewImage(remaining[remaining.length - 1] ?? plan.placeholderImage);
+    if (!remaining.length) { restoredCollection.current = false; setPhase('idle'); }
+    setStatusMessage(remaining.length ? `${remaining.length} avatar${remaining.length === 1 ? '' : 's'} in your collection.` : 'Avatar removed. Your collection is empty.');
+  }, [generatedImages, plan.placeholderImage, previewImage]);
+
   return (
     <>
-      {isGenerating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-4 rounded-lg bg-white p-6 shadow-xl dark:bg-slate-900">
-            <svg
-              className="h-12 w-12 animate-spin text-blue-600"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
-            </svg>
-            <p className="text-lg font-semibold text-slate-900 dark:text-slate-100">Generating avatars...</p>
-            <p className="text-sm text-slate-600 dark:text-slate-400">This may take a few moments</p>
-          </div>
-        </div>
-      )}
-
       <div className="grid gap-6 lg:grid-cols-[360px_1fr] xl:grid-cols-[400px_1fr]">
         <section className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <h2 className="font-display text-lg text-slate-900 dark:text-slate-100">Prompt designer</h2>
@@ -165,11 +188,12 @@ export const PromptTuner: FC<PromptTunerProps> = ({
             type="button"
             onClick={handleGenerate}
             disabled={isGenerating || !token}
-            aria-label="Generate a new batch of avatars"
+            aria-label="Generate avatars"
             className="w-full rounded-md bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60 hover:bg-blue-700 dark:focus-visible:ring-offset-slate-900"
           >
-            {isGenerating ? 'Generating...' : 'Generate Avatars'}
+            {isGenerating ? 'Generating...' : 'Generate 5 avatars'}
           </button>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Five avatars per pack, shown one at a time. The public service allows five per visitor per day; removing an image does not reset the limit.</p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Please avoid copyrighted characters, trademarks, and likenesses without permission. Automated checks cannot guarantee rights clearance.
           </p>
@@ -184,15 +208,18 @@ export const PromptTuner: FC<PromptTunerProps> = ({
             loading={isGenerating}
             statusMessage={statusMessage}
           />
+          {storageWarning && <p role="alert" className="rounded-md bg-amber-100 p-3 text-sm text-amber-900">{storageWarning}</p>}
+          {generatedImages.length > 0 && <p className="text-xs text-slate-500">Your collection is stored in this browser on this device. Download it for a backup.</p>}
           {generatedImages.length > 0 ? (
             <>
               <GeneratedGrid
                 images={generatedImages}
                 onDownload={handleDownloadOne}
+                onRemove={handleRemove}
                 onImageClick={handleImageClick}
-                showDownloads={phase === 'ready'}
+                showDownloads={!isGenerating}
               />
-              {phase === 'ready' && (
+              {!isGenerating && (
                 <div className="flex justify-center gap-3">
                   <DownloadAll
                     items={generatedImages.map((img, index) => ({

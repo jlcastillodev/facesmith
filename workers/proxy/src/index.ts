@@ -64,8 +64,9 @@ export default {
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
       const text = new TextDecoder().decode(bytes);
-      const body = JSON.parse(text) as { prompt?: unknown; token?: unknown };
+      const body = JSON.parse(text) as { prompt?: unknown; token?: unknown; count?: unknown };
       if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 1000 || typeof body.token !== 'string' || body.token.length > 2048) return json({ error: 'Invalid request' }, 400, cors);
+      if (!Number.isInteger(body.count) || (body.count as number) < 1 || (body.count as number) > 5) return json({ error: 'Invalid count' }, 400, cors);
       if (detectBlocklistedTerms(body.prompt).length) return json({ error: 'Prompt contains a restricted reference' }, 400, cors);
       const ip = request.headers.get('CF-Connecting-IP');
       if (!ip) return json({ error: 'Service unavailable' }, 503, cors);
@@ -78,22 +79,40 @@ export default {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.TURNSTILE_SECRET}:${new Date().toISOString().slice(0, 10)}:${ip}`));
       const visitor = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       const quota = env.QUOTA.get(env.QUOTA.idFromName('global'));
-      const reservation = await quota.fetch('https://quota/reserve', { method: 'POST', body: JSON.stringify({ visitor }) });
-      if (!reservation.ok) throw new Error('Quota unavailable');
-      const quotaResult = (await reservation.json() as { result: string }).result;
-      if (quotaResult === 'global' || quotaResult === 'visitor') return json({ error: quotaResult === 'global' ? 'global_quota' : 'visitor_quota' }, 429, cors);
-      if (quotaResult !== 'allowed') throw new Error('Quota unavailable');
-      let image: { image?: string };
-      try {
-        image = await env.AI.run(MODEL, { prompt: body.prompt.trim() });
-      } catch (error) {
-        const code = (error as { code?: unknown })?.code;
-        if (String(code) === '3036' || (error instanceof Error && /\b3036\b/.test(error.message))) return json({ error: 'global_quota' }, 429, cors);
-        throw error;
-      }
-      if (typeof image.image !== 'string') throw new Error('Invalid image');
-      const imageBytes = Uint8Array.from(atob(image.image), c => c.charCodeAt(0));
-      return new Response(imageBytes, { headers: { ...cors, 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+      const reserve = async () => {
+        const response = await quota.fetch('https://quota/reserve', { method: 'POST', body: JSON.stringify({ visitor }) });
+        if (!response.ok) throw new Error('Quota unavailable');
+        const value = (await response.json() as { result: string }).result;
+        if (!['allowed', 'global', 'visitor'].includes(value)) throw new Error('Quota unavailable');
+        return value;
+      };
+      const first = await reserve();
+      if (first !== 'allowed') return json({ error: first === 'global' ? 'global_quota' : 'visitor_quota' }, 429, cors);
+      const prompt = body.prompt.trim();
+      const count = body.count as number;
+      const encoder = new TextEncoder();
+      let generated = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            if (generated > 0) {
+              const next = await reserve();
+              if (next !== 'allowed') { controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: next === 'global' ? 'global_quota' : 'visitor_quota' }) + '\n')); controller.close(); return; }
+            }
+            const image = await env.AI.run(MODEL, { prompt });
+            if (typeof image.image !== 'string' || !image.image) throw new Error('Invalid image');
+            generated++;
+            controller.enqueue(encoder.encode(JSON.stringify({ type: 'image', image: image.image }) + '\n'));
+            if (generated === count) { controller.enqueue(encoder.encode(JSON.stringify({ type: 'done', count: generated }) + '\n')); controller.close(); }
+          } catch (error) {
+            const code = (error as { code?: unknown })?.code;
+            const exhausted = String(code) === '3036' || (error instanceof Error && /\b3036\b/.test(error.message));
+            controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: exhausted ? 'global_quota' : 'generation_failed' }) + '\n'));
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, { headers: { ...cors, 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
     } catch {
       return json({ error: 'Generation unavailable' }, 503, cors);
     }

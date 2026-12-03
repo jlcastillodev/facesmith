@@ -110,7 +110,10 @@ export default {
             const code = (error as { code?: unknown })?.code;
             const exhausted = String(code) === '3036' || (error instanceof Error && /\b3036\b/.test(error.message));
             const numericCode = /^\d{4}$/.test(String(code)) ? String(code) : error instanceof Error ? error.message.match(/\b(?:3\d{3}|5\d{3}|7\d{3})\b/)?.[0] : undefined;
-            console.error(JSON.stringify({ event: 'avatar_pack_failed', stage, code: numericCode ?? 'unknown', generated }));
+            const message = error instanceof Error ? error.message : '';
+            const kind = message === 'Invalid image' ? 'invalid_image' : /cannot perform i\/o|different request/i.test(message) ? 'io_context' : /capacity|busy/i.test(message) ? 'capacity' : /timeout|timed out|deadline/i.test(message) ? 'timeout' : /disconnected|cancelled|aborted/i.test(message) ? 'disconnected' : 'unknown';
+            const errorType = error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'non_error';
+            console.error(JSON.stringify({ event: 'avatar_pack_failed', stage, code: numericCode ?? 'unknown', kind, errorType, generated }));
             controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: exhausted ? 'global_quota' : numericCode === '3040' ? 'model_busy' : 'generation_failed' }) + '\n'));
             controller.close();
           }

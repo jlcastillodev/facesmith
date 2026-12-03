@@ -94,11 +94,13 @@ export default {
       let generated = 0;
       const stream = new ReadableStream<Uint8Array>({
         async pull(controller) {
+          let stage: 'quota' | 'inference' = 'quota';
           try {
             if (generated > 0) {
               const next = await reserve();
               if (next !== 'allowed') { controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: next === 'global' ? 'global_quota' : 'visitor_quota' }) + '\n')); controller.close(); return; }
             }
+            stage = 'inference';
             const image = await env.AI.run(MODEL, { prompt });
             if (typeof image.image !== 'string' || !image.image) throw new Error('Invalid image');
             generated++;
@@ -107,7 +109,9 @@ export default {
           } catch (error) {
             const code = (error as { code?: unknown })?.code;
             const exhausted = String(code) === '3036' || (error instanceof Error && /\b3036\b/.test(error.message));
-            controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: exhausted ? 'global_quota' : 'generation_failed' }) + '\n'));
+            const numericCode = /^\d{4}$/.test(String(code)) ? String(code) : error instanceof Error ? error.message.match(/\b(?:3\d{3}|5\d{3}|7\d{3})\b/)?.[0] : undefined;
+            console.error(JSON.stringify({ event: 'avatar_pack_failed', stage, code: numericCode ?? 'unknown', generated }));
+            controller.enqueue(encoder.encode(JSON.stringify({ type: 'error', error: exhausted ? 'global_quota' : numericCode === '3040' ? 'model_busy' : 'generation_failed' }) + '\n'));
             controller.close();
           }
         },
